@@ -1,21 +1,22 @@
 use anyhow::{anyhow, Result};
 use clap::Parser;
-use regex::Regex;
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use walkdir::WalkDir;
 
 #[derive(Parser)]
 #[command(name = "cookbook_generator")]
 #[command(bin_name = "cookbook_generator")]
+#[command(version)]
 enum Cli {
     #[command(about = "Builds the cookbook from markdown chapters")]
     Build(BuildArgs),
     #[command(about = "Creates a default config.txt file if it doesn't exist")]
     Init(InitArgs),
+    #[command(about = "Shows the program version")]
+    Version,
 }
 
 #[derive(clap::Args)]
@@ -61,6 +62,9 @@ fn main() -> Result<()> {
         }
         Cli::Init(_args) => {
             init()?;
+        }
+        Cli::Version => {
+            println!("cookbook_generator v{}", env!("CARGO_PKG_VERSION"));
         }
     }
     Ok(())
@@ -124,7 +128,6 @@ fn build(args: BuildArgs) -> Result<()> {
             "-o",
             "build/ebook.epub",
             "--top-level-division=chapter",
-            "--toc-depth=2",
             "--epub-cover-image=images/cover.png",
             "--css=epub.css",
             "-i",
@@ -183,7 +186,6 @@ fn build(args: BuildArgs) -> Result<()> {
             "-o",
             "build/output.epub",
             "--top-level-division=chapter",
-            "--toc-depth=2",
             "--css=epub.css",
             "build/pdf_input.md",
         ],
@@ -273,11 +275,10 @@ fn build(args: BuildArgs) -> Result<()> {
     let pdf_path = "build/output.pdf";
     let pdf_info_output = Command::new("pdfcpu").arg("info").arg(pdf_path).output()?;
     let pdf_info = String::from_utf8_lossy(&pdf_info_output.stdout);
-    let re = Regex::new(r"Page count:\s*(\d+)")?;
-    let page_count: i32 = re
-        .captures(&pdf_info)
-        .and_then(|caps| caps.get(1))
-        .and_then(|m| m.as_str().parse().ok())
+    let page_count: i32 = pdf_info
+        .split_once("Page count:")
+        .and_then(|(_, rest)| rest.split_whitespace().next())
+        .and_then(|s| s.trim().parse().ok())
         .ok_or_else(|| anyhow!("Could not find page count"))?;
 
     println!("Total number of pages: {}", page_count);
@@ -449,19 +450,22 @@ fn read_input(prompt: &str) -> Result<String> {
 }
 
 fn cleanup_build_files(build_dir: &str) -> Result<()> {
-    for entry in WalkDir::new(build_dir) {
-        let entry = entry?;
-        let path = entry.path();
-        if path.is_file() {
-            let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if file_name != "ebook.pdf"
-                && file_name != "sample_ebook.pdf"
-                && file_name != "ebook_epub3.epub"
-                && file_name != "sample_ebook_epub3.epub"
-            {
-                fs::remove_file(path)?;
+    fn clean_dir(dir: &Path) -> Result<()> {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if path.is_dir() {
+                clean_dir(&path)?;
+            } else if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                if !matches!(
+                    name,
+                    "ebook.pdf" | "sample_ebook.pdf" | "ebook_epub3.epub" | "sample_ebook_epub3.epub"
+                ) {
+                    fs::remove_file(&path)?;
+                }
             }
         }
+        Ok(())
     }
-    Ok(())
+    clean_dir(Path::new(build_dir))
 }
